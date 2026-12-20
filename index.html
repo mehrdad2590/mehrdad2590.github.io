@@ -1,0 +1,80 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="theme-color" content="#0b1120">
+<meta name="apple-mobile-web-app-title" content="HEDIX Temp"><title>HEDIX Temp</title>
+<style>html,body{margin:0;background:#0b1120;color:#e5e7eb;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+#hx{max-width:460px;margin:0 auto;padding:calc(env(safe-area-inset-top) + 28px) 18px 30px}
+#hx .lg{font-size:28px;font-weight:900;letter-spacing:3px;background:linear-gradient(90deg,#ff9f43,#ffd166);-webkit-background-clip:text;color:transparent}
+#hx .cd{background:#141c2f;border:1px solid #26314d;border-radius:18px;padding:18px;margin-top:18px}
+#hx label{display:block;margin:12px 0 4px;color:#9aa4bf;font-size:14px}
+#hx input{width:100%;box-sizing:border-box;padding:12px;border-radius:12px;border:1px solid #2c3858;background:#0d1426;color:#fff;font-size:16px}
+#hx button{margin-top:16px;width:100%;padding:13px;border:0;border-radius:14px;background:linear-gradient(90deg,#ff8a3d,#ffb347);color:#111;font-weight:800;font-size:16px}
+#hx .mu{color:#9aa4bf;font-size:14px;line-height:1.5}#hx .er{color:#ff6b6b;margin-top:10px}
+#hx .sp{width:34px;height:34px;border:4px solid #26314d;border-top-color:#ffb347;border-radius:50%;animation:s 1s linear infinite;margin:40px auto 14px}
+@keyframes s{to{transform:rotate(360deg)}}</style>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.18.0/dist/mqtt.min.js"></script>
+</head><body><div id="hx"><div class="lg">HEDIX</div><div class="sp"></div><div class="mu" id="hxs" style="text-align:center">Connecting…</div></div>
+<script>
+(function(){
+const KEY='hedixRemote';let C={};try{C=JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){}
+const hx=document.getElementById('hx');
+function st(t){let e=document.getElementById('hxs');if(e)e.innerHTML=t;}
+function login(msg){
+ hx.innerHTML='<div class="lg">HEDIX</div><div class="mu">Temperature logger · remote access</div><div class="cd">'+
+ '<label>Broker host</label><input id="h" autocapitalize="off" autocorrect="off" placeholder="xxxxxxxx.s1.eu.hivemq.cloud">'+
+ '<label>User name</label><input id="u" autocapitalize="off" autocorrect="off">'+
+ '<label>Password</label><input id="p" type="password">'+
+ '<label>Device ID (shown in the device Settings)</label><input id="d" autocapitalize="off" autocorrect="off">'+
+ (msg?'<div class="er">'+msg+'</div>':'')+'<button id="go">Connect</button>'+
+ '<div class="mu" style="margin-top:14px">Near the device? Join its Wi-Fi <b>HEDIX-Temp</b> and open <b>http://192.168.4.1</b> instead.</div></div>';
+ ['h','u','d'].forEach(k=>document.getElementById(k).value=C[{h:'host',u:'user',d:'dev'}[k]]||'');
+ document.getElementById('go').onclick=()=>{C={host:document.getElementById('h').value.trim(),user:document.getElementById('u').value.trim(),
+  pass:document.getElementById('p').value||C.pass||'',dev:document.getElementById('d').value.trim()};
+  if(!C.host||!C.user||!C.pass||!C.dev)return;try{localStorage.setItem(KEY,JSON.stringify(C))}catch(e){}location.replace('/');};
+}
+if(location.hash=='#setup'||!C.host||!C.dev||!C.pass){login();return;}
+const base='hedix/'+C.dev+'/',me=Math.random().toString(36).slice(2,10);
+let ready,readyP=new Promise(r=>ready=r),pend={},seq=0,chain=Promise.resolve(),shown=false;
+const cl=mqtt.connect('wss://'+C.host+':8884/mqtt',{username:C.user,password:C.pass,clientId:'app-'+me,reconnectPeriod:3000,connectTimeout:10000,clean:true});
+cl.on('connect',()=>{cl.subscribe([base+'res/'+me,base+'online']);ready();});
+cl.on('error',e=>{let m=String(e&&e.message||e);if(/auth|Not authorized|Bad user/i.test(m)){cl.end(true);login('Wrong user name or password.');}else if(!shown)st('Connection problem: '+m+'<br>retrying…');});
+cl.on('offline',()=>{if(!shown)st('No internet connection — retrying…');});
+cl.on('message',(t,m)=>{
+ if(t==base+'online'){if(m.toString()=='0'&&!shown)st('The device is <b>offline</b> (no power or no internet).<br>Waiting for it…');return;}
+ let s=new TextDecoder().decode(m),h=[],i=0;
+ for(let k=0;k<5;k++){let j=s.indexOf('\n',i);if(j<0)return;h.push(s.slice(i,j));i=j+1;}
+ let q=pend[h[0]];if(!q)return;q.ch[+h[1]]=s.slice(i);q.n=+h[2];q.code=+h[3];q.ct=h[4];
+ if(Object.keys(q.ch).length>=q.n){delete pend[h[0]];clearTimeout(q.to);let b='';for(let k=0;k<q.n;k++)b+=q.ch[k];q.res({status:q.code,ct:q.ct,body:b});}
+});
+function rpc1(method,path,body,ctype,tries){return readyP.then(()=>new Promise((res,rej)=>{
+ let id=(++seq)+'.'+me,q=pend[id]={ch:{},res,rej};
+ q.to=setTimeout(()=>{delete pend[id];if(tries>0)rpc1(method,path,body,ctype,tries-1).then(res,rej);else rej(new Error('Device not responding'));},12000);
+ cl.publish(base+'req',[id,me,method,path,ctype||'',body||''].join('\n'));}));}
+function rpc(method,path,body,ctype){let p=chain.then(()=>rpc1(method,path,body,ctype,1));chain=p.catch(()=>{});return p;}
+const nativeFetch=window.fetch.bind(window);
+window.fetch=async function(u,o){o=o||{};let s=typeof u=='string'?u:u.url,url=new URL(s,location.href);
+ if(url.origin!=location.origin)return nativeFetch(u,o);
+ let m=(o.method||'GET').toUpperCase(),b=o.body,ct='';
+ if(b instanceof URLSearchParams){ct='application/x-www-form-urlencoded';b=b.toString();}
+ else if(b!=null&&typeof b!='string'){b=String(b);}
+ if(b&&!ct){ct=(o.headers&&(o.headers['Content-Type']||o.headers['content-type']))||'text/plain';}
+ let r=await rpc(m,url.pathname+url.search,b||'',ct);
+ return new Response(r.body,{status:r.status||502,headers:{'Content-Type':r.ct||'text/plain'}});};
+async function asset(path){let k='hxa:'+path;try{let c=localStorage.getItem(k);if(c)return c;}catch(e){}
+ let r=await rpc('GET',path,'','');if(r.status==200){try{for(let i=localStorage.length-1;i>=0;i--){let kk=localStorage.key(i);if(kk.indexOf('hxa:'+path.split('?')[0])==0)localStorage.removeItem(kk);}localStorage.setItem(k,r.body)}catch(e){}}return r.body;}
+async function show(){
+ st('Loading…');let path=location.pathname+location.search;if(path.indexOf('/index.html')==0||path.indexOf('/404.html')==0)path='/';
+ let r;try{r=await rpc('GET',path,'','');}catch(e){st('The device does not answer.<br>Check that it has power and internet.<br><br><a href="" style="color:#ffb347">Try again</a> · <a href="#setup" onclick="setTimeout(()=>location.reload(),50)" style="color:#9aa4bf">Connection settings</a>');return;}
+ if(!/html/.test(r.ct||'')){let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([r.body],{type:r.ct||'text/plain'}));
+  a.download=((new URLSearchParams(location.search).get('f'))||'file.txt').replace(/^\//,'');document.body.appendChild(a);a.click();setTimeout(()=>history.length>1?history.back():location.replace('/'),800);return;}
+ let html=r.body,refs=[...html.matchAll(/<link rel='stylesheet' href='(\/[^']+)'>|<script src='(\/[^']+)'><\/script>/g)];
+ for(const m of refs){let p=m[1]||m[2],c=await asset(p);html=html.replace(m[0],m[1]?'<style>'+c+'</style>':'<script>'+c+'<\/script>');}
+ let d=new DOMParser().parseFromString(html,'text/html');shown=true;
+ document.title=d.title||'HEDIX Temp';document.head.innerHTML=d.head.innerHTML;
+ for(const a of d.body.attributes)document.body.setAttribute(a.name,a.value);
+ document.body.innerHTML=d.body.innerHTML;
+ for(const old of [...document.querySelectorAll('script')]){let s=document.createElement('script');s.textContent=old.textContent;old.replaceWith(s);}
+}
+show();
+})();
+</script></body></html>
